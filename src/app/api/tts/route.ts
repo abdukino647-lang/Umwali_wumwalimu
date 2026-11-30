@@ -1,15 +1,15 @@
 /**
- * GET /api/tts?text=...&rate=1.0&v=6
+ * GET /api/tts?text=...&rate=0.9&v=11
  *
  * Kinyarwanda Text-to-Speech proxy.
  *
  * Voice strategy (priority order):
- *   1. HuggingFace `facebook/mms-tts-kin` — SINGLE-SPEAKER model, voice NEVER
- *      changes. Requires HF_API_TOKEN env var (free HuggingFace account).
- *      Returns audio/flac which all modern browsers can play natively.
- *   2. Pindo VoiceAI (`/ai/tts/rw`) — multi-speaker pool but reference-audio
- *      anchoring keeps it mostly consistent. Used when HF is unavailable or
- *      times out. PINDO_API_TOKEN env var optional (falls back to public endpoint).
+ *   1. Pindo VoiceAI (`/ai/tts/rw`) + reference audio — primary natural
+ *      Kinyarwanda voice. Anchored to our calm ~200 Hz speaker clip. Retries
+ *      transient 429/5xx responses with backoff so brief rate-limit bursts
+ *      don't fall back to a different speaker.
+ *   2. HuggingFace `facebook/mms-tts-kin` — fallback only when Pindo stays
+ *      unavailable after retries. Requires HF_API_TOKEN env var.
  *
  * Gentle server-side PCM RMS/peak normalization keeps loudness steady across
  * questions, options, and explanations without hardening the warm vocal tone.
@@ -26,12 +26,16 @@ export const maxDuration = 30;
 
 // Raised to 420 to accommodate the new combined-options segment format:
 // "Hitamo. A, [text]. Be, [text]. Se, [text]. De, [text]." can reach ~400 chars.
-const MAX_CHARS = 420;
+const MAX_CHARS = 440;
 const MEM_CACHE_MAX = 300;
 const TARGET_SPEECH_RMS = 4000;
 const PEAK_CEILING = 29500;
 
 const memoryAudioCache = new Map<string, Uint8Array>();
+const inFlightSynth = new Map<
+  string,
+  Promise<{ audio: Uint8Array; isFlac: boolean } | null>
+>();
 
 function setMemoryCache(key: string, bytes: Uint8Array) {
   if (memoryAudioCache.size >= MEM_CACHE_MAX) {
@@ -245,7 +249,7 @@ async function synthesizeWithPindo(
     audio: RW_REFERENCE_VOICE_WAV_B64,
   });
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -255,12 +259,20 @@ async function synthesizeWithPindo(
       });
 
       if (!res.ok) {
-        // Only retry transient 5xx once. Never retry 400/429 — they indicate a
-        // text or rate-limit problem, not a transient server issue. Crucially,
-        // we do NOT retry without the reference audio on 400 (old behaviour that
-        // caused voice randomization).
-        if (res.status >= 500 && res.status < 600 && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 350));
+        // Retry 429 rate-limits and transient 5xx with backoff so we keep the
+        // exact same Pindo speaker instead of falling back to another voice.
+        // Never retry without the reference audio on 400 (prevents random voice).
+        const isRetryable =
+          res.status === 429 || (res.status >= 500 && res.status < 600);
+        if (isRetryable && attempt < 2) {
+          const retryAfterSec = Number(res.headers.get("retry-after") ?? "");
+          const backoffMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.min(2000, retryAfterSec * 1000)
+              : attempt === 0
+              ? 450
+              : 950;
+          await new Promise((r) => setTimeout(r, backoffMs));
           continue;
         }
         return null;
@@ -282,8 +294,8 @@ async function synthesizeWithPindo(
       if (bytes.byteLength <= 44) return null;
       return normalizeWavLoudness(bytes);
     } catch {
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 350));
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 450 : 950));
         continue;
       }
       return null;
@@ -309,7 +321,7 @@ export async function GET(req: NextRequest) {
     ? Math.min(1.25, Math.max(0.75, Number(parsedRate.toFixed(2))))
     : 1.0;
 
-  const cacheKey = `v10|${rate}|${text}`;
+  const cacheKey = `v11|${rate}|${text}`;
   const cached = memoryAudioCache.get(cacheKey);
   if (cached) {
     // We store [1 isFlac byte, ...audio bytes] to remember content type
@@ -321,32 +333,38 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  // ── Voice priority ─────────────────────────────────────────────────────────
-  // 1. Pindo VoiceAI + reference audio — the most natural, human-sounding
-  //    Kinyarwanda voice. Reference clip anchors it to our chosen calm speaker.
-  //    This is the voice the user knows sounds best.
-  // 2. HuggingFace MMS-TTS — single-speaker fallback when Pindo is unavailable
-  //    (rate-limited, 5xx). Consistent but more synthetic-sounding.
-  // ──────────────────────────────────────────────────────────────────────────
-  let audio: Uint8Array | null = null;
-  let isFlac = false;
+  // Deduplicate concurrent identical requests so bursts don't double-hit Pindo.
+  let pending = inFlightSynth.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      const pindoAudio = await synthesizeWithPindo(text, rate);
+      if (pindoAudio) return { audio: pindoAudio, isFlac: false };
 
-  audio = await synthesizeWithPindo(text, rate);
-  if (!audio) {
-    // Pindo failed — try HF as fallback for uninterrupted reading
-    const hfAudio = await synthesizeWithHuggingFace(text);
-    if (hfAudio) {
-      audio = hfAudio;
-      isFlac = true;
+      const hfAudio = await synthesizeWithHuggingFace(text);
+      if (hfAudio) return { audio: hfAudio, isFlac: true };
+
+      return null;
+    })();
+    inFlightSynth.set(cacheKey, pending);
+  }
+
+  let result: { audio: Uint8Array; isFlac: boolean } | null = null;
+  try {
+    result = await pending;
+  } finally {
+    if (inFlightSynth.get(cacheKey) === pending) {
+      inFlightSynth.delete(cacheKey);
     }
   }
 
-  if (!audio) {
+  if (!result) {
     return NextResponse.json(
       { error: "Ntibishoboye kubyara ijwi ry'Ikinyarwanda ubu" },
       { status: 502 }
     );
   }
+
+  const { audio, isFlac } = result;
 
   // Prepend a 1-byte flag so the cache knows the content type on retrieval.
   const flagged = new Uint8Array(1 + audio.byteLength);

@@ -41,12 +41,14 @@ const STORAGE_KEY = "exam_speaker";
 //   waveforms and distorts vowels (kurandaga amagambo). Never change this.
 const UPSTREAM_RATE = 0.90;        // Natural human pace — synthesised correctly by Pindo
 const CLIENT_PLAYBACK_RATE = 1.0;  // No stretching — audio plays exactly as generated
-const TTS_CACHE_VERSION = "10";    // bumped: no-comma normalizer (smooth speech) + warmup
+const TTS_CACHE_VERSION = "11";    // bumped: compound cardinal numbers, no prose commas, balanced chunks
 const MAX_BLOB_CACHE = 140;
 
 const GAP_QUESTION_TO_OPTIONS_MS = 380;  // Brief breath before "Hitamo" — natural, not long
 const GAP_BETWEEN_SEGMENTS_MS    = 180;  // Smooth, quick gap between option pairs
-const OPTION_PREFETCH_STAGGER_MS = 120;
+const OPTION_PREFETCH_STAGGER_MS = 220;
+const NEXT_Q_PREFETCH_START_MS   = 1000;
+const NEXT_Q_PREFETCH_STAGGER_MS = 450;
 
 // Tiny 44-byte valid silent mono WAV to unlock HTMLAudioElement inside user clicks
 const SILENT_WAV_DATA_URI =
@@ -361,16 +363,16 @@ export function useSpeaker() {
         const firstUrl = await segPromises[0];
         if (sessionIdRef.current !== mySession || !firstUrl) return;
 
-        // Pre-fetch next question's segments 600 ms after current question starts fetching —
-        // in PARALLEL so Q(n+1) is fully cached before the user advances (no inter-question gaps).
+        // Pre-fetch next question's segments gently staggered after current question
+        // settles so Q(n+1) is cached before advancing without bursting Pindo into 429s.
         if (nextQSegments && nextQSegments.length > 0) {
-          const warmTimer = setTimeout(() => {
-            if (sessionIdRef.current !== mySession) return;
-            for (const nextSeg of nextQSegments) {
+          nextQSegments.forEach((nextSeg, idx) => {
+            const warmTimer = setTimeout(() => {
+              if (sessionIdRef.current !== mySession) return;
               void fetchSegmentUrl(nextSeg).catch(() => {});
-            }
-          }, 600);
-          timersRef.current.push(warmTimer);
+            }, NEXT_Q_PREFETCH_START_MS + idx * NEXT_Q_PREFETCH_STAGGER_MS);
+            timersRef.current.push(warmTimer);
+          });
         }
 
         await waitIfPaused(mySession);

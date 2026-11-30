@@ -75,6 +75,23 @@ const FOREIGN_PAREN_GLOSSES = new RegExp(
   "gi"
 );
 
+// Standard Kinyarwanda cardinal counting (used for all compound 10+ trailing digits:
+// 22 -> "makumyabiri na kabiri", 125 -> "ijana na makumyabiri na gatanu",
+// bare numbers, percentages, and traffic sign codes like "Be gatanu").
+const ONES_CARDINAL: Record<number, string> = {
+  0: "zeru",
+  1: "rimwe",
+  2: "kabiri",
+  3: "gatatu",
+  4: "kane",
+  5: "gatanu",
+  6: "gatandatu",
+  7: "karindwi",
+  8: "umunani",
+  9: "icyenda",
+};
+
+// Class 9/10 noun agreement for standalone 1..9 (metero, santimetero, kilometero, toni…)
 const ONES_CLASS9: Record<number, string> = {
   0: "zeru",
   1: "imwe",
@@ -88,6 +105,35 @@ const ONES_CLASS9: Record<number, string> = {
   9: "icyenda",
 };
 
+// Class 4 noun agreement for standalone 1..9 (imyaka, iminsi, imitambiko)
+const ONES_CLASS4: Record<number, string> = {
+  0: "zeru",
+  1: "umwe",
+  2: "ibiri",
+  3: "itatu",
+  4: "ine",
+  5: "itanu",
+  6: "itandatu",
+  7: "irindwi",
+  8: "umunani",
+  9: "icyenda",
+};
+
+// Class 6 noun agreement for standalone 1..9 (amezi, amatara)
+const ONES_CLASS6: Record<number, string> = {
+  0: "zeru",
+  1: "rimwe",
+  2: "abiri",
+  3: "atatu",
+  4: "ane",
+  5: "atanu",
+  6: "atandatu",
+  7: "arindwi",
+  8: "umunani",
+  9: "icyenda",
+};
+
+// Class 8 noun agreement for standalone 1..9 (ibinyamitende, ibice, ibihumbi)
 const ONES_CLASS8: Record<number, string> = {
   0: "zeru",
   1: "kimwe",
@@ -99,6 +145,16 @@ const ONES_CLASS8: Record<number, string> = {
   7: "birindwi",
   8: "umunani",
   9: "icyenda",
+};
+
+type NounAgree = "cardinal" | "class4" | "class6" | "class8" | "class9";
+
+const ONES_BY_AGREE: Record<NounAgree, Record<number, string>> = {
+  cardinal: ONES_CARDINAL,
+  class4: ONES_CLASS4,
+  class6: ONES_CLASS6,
+  class8: ONES_CLASS8,
+  class9: ONES_CLASS9,
 };
 
 const HUNDREDS_WORDS: Record<number, string> = {
@@ -125,52 +181,75 @@ const TENS: Record<number, string> = {
   90: "mirongo cyenda",
 };
 
-/** Speak a 0..99 integer in Kinyarwanda (Class 9 for metero/whole units, Class 8 for ibice/ibihumbi). */
-function intUnder100ToRw(n: number, class9Agree = false): string {
-  const ones = class9Agree ? ONES_CLASS9 : ONES_CLASS8;
-  if (n < 10) return ones[n] ?? String(n);
-  if (n % 10 === 0 && TENS[n]) return TENS[n];
+/** Join prefix + ones digit with proper Kinyarwanda elision ("n'" before umunani/icyenda). */
+function joinWithUnit(prefix: string, unit: number, ones: Record<number, string>): string {
+  const conj = unit === 8 || unit === 9 ? "n'" : "na ";
+  return `${prefix} ${conj}${ones[unit]}`;
+}
+
+/**
+ * Speak a 0..99 integer in natural Kinyarwanda.
+ * Note: compound numbers 11..99 ALWAYS use standard cardinal unit words
+ * (e.g. 22 -> "makumyabiri na kabiri", 25 -> "makumyabiri na gatanu"),
+ * while noun-class agreement (`agree`) only applies to standalone 0..9.
+ */
+function intUnder100ToRw(
+  n: number,
+  agree: NounAgree = "cardinal",
+  afterHundred = false
+): string {
+  if (n < 10) return ONES_BY_AGREE[agree][n] ?? String(n);
+  if (n === 10) return afterHundred ? "cumi" : "icumi";
   if (n < 20) {
-    const unit = n - 10;
-    const conj = [1, 2, 3, 4, 5, 6, 7].includes(unit) ? "na " : "n'";
-    return `icumi ${conj}${ones[unit]}`;
+    return joinWithUnit("cumi", n - 10, ONES_CARDINAL);
   }
+  if (n % 10 === 0 && TENS[n]) return TENS[n];
   const tenBase = Math.floor(n / 10) * 10;
   const unit = n % 10;
   const tenWord = TENS[tenBase];
   if (!tenWord) return String(n);
-  return `${tenWord} na ${ones[unit]}`;
+  return joinWithUnit(tenWord, unit, ONES_CARDINAL);
 }
 
-/** Speak 0..999 integers in natural Kinyarwanda. */
-function intUnder1000ToRw(n: number, class9Agree = false): string {
-  if (n < 100) return intUnder100ToRw(n, class9Agree);
+/** Speak 0..999 integers in natural Kinyarwanda (e.g. 125 -> "ijana na makumyabiri na gatanu"). */
+function intUnder1000ToRw(n: number, agree: NounAgree = "cardinal"): string {
+  if (n < 100) return intUnder100ToRw(n, agree, false);
   const h = Math.floor(n / 100);
   const rem = n % 100;
   const hWord = HUNDREDS_WORDS[h] ?? `${h} ijana`;
   if (rem === 0) return hWord;
-  return `${hWord} na ${intUnder100ToRw(rem, class9Agree)}`;
+  const remWord = intUnder100ToRw(rem, "cardinal", true);
+  const conj = rem === 8 || rem === 9 ? "n'" : "na ";
+  return `${hWord} ${conj}${remWord}`;
 }
 
-/** Speak large integers (1,000 .. 999,999) in natural Kinyarwanda so Pindo never stumbles on 4-6 digit numbers. */
+/** Speak large integers (1,000 .. 999,999) in natural Kinyarwanda. */
 function largeIntToRw(n: number): string {
   if (!Number.isFinite(n) || n < 0 || n >= 1_000_000) return String(n);
-  if (n < 1000) return intUnder1000ToRw(n, false);
+  if (n < 1000) return intUnder1000ToRw(n, "cardinal");
   const k = Math.floor(n / 1000);
   const rem = n % 1000;
   const kPart =
-    k === 1 ? "igihumbi" : `ibihumbi ${intUnder1000ToRw(k, false)}`;
+    k === 1
+      ? "igihumbi"
+      : `ibihumbi ${intUnder1000ToRw(k, k < 10 ? "class8" : "cardinal")}`;
   if (rem === 0) return kPart;
-  return `${kPart} na ${intUnder1000ToRw(rem, false)}`;
+  const remWord = intUnder1000ToRw(rem, "cardinal");
+  const conj = rem === 8 || rem === 9 ? "n'" : "na ";
+  return `${kPart} ${conj}${remWord}`;
 }
 
 /**
  * Convert a decimal number like "2.50", "3.5", "0.8", "1.25", "0.30"
  * into clear Kinyarwanda words so TTS never pauses on the decimal point.
  */
-function decimalToKinyarwanda(wholeStr: string, fracRaw: string): string {
+function decimalToKinyarwanda(
+  wholeStr: string,
+  fracRaw: string,
+  wholeAgree: NounAgree = "class9"
+): string {
   const whole = parseInt(wholeStr, 10);
-  const wholeWord = whole <= 99 ? intUnder100ToRw(whole, true) : wholeStr;
+  const wholeWord = whole <= 999 ? intUnder1000ToRw(whole, wholeAgree) : wholeStr;
 
   // ".5" or ".50" is universally "n'igice" ("and a half") in Kinyarwanda
   if (fracRaw === "5" || fracRaw === "50") {
@@ -181,8 +260,65 @@ function decimalToKinyarwanda(wholeStr: string, fracRaw: string): string {
   if (fracNum === 0) return wholeWord;
 
   const fracWord =
-    fracNum <= 99 ? intUnder100ToRw(fracNum, false) : String(fracNum);
+    fracNum <= 999
+      ? intUnder1000ToRw(fracNum, fracNum < 10 ? "class8" : "cardinal")
+      : String(fracNum);
   return `${wholeWord} n'ibice ${fracWord}`;
+}
+
+const CLASS9_NOUNS = new Set([
+  "metero",
+  "santimetero",
+  "milimetero",
+  "kilometero",
+  "toni",
+  "litiro",
+  "garama",
+  "miligarama",
+]);
+const CLASS4_NOUNS = new Set([
+  "imyaka",
+  "myaka",
+  "iminsi",
+  "minsi",
+  "imitambiko",
+  "mitambiko",
+  "imiryango",
+  "miryango",
+]);
+const CLASS6_NOUNS = new Set([
+  "amezi",
+  "mezi",
+  "amatara",
+  "matara",
+  "amafaranga",
+  "mafaranga",
+  "amapaki",
+  "mapaki",
+  "amapine",
+  "mapine",
+]);
+const CLASS8_NOUNS = new Set([
+  "ibinyamitende",
+  "binyamitende",
+  "ibice",
+  "bice",
+  "ibiro",
+  "biro",
+  "ibinyabiziga",
+  "binyabiziga",
+]);
+
+/** Determine Kinyarwanda noun-class agreement for a standalone 0..9 digit from its preceding word. */
+function inferPrecedingNounAgree(beforeText: string): NounAgree {
+  const rawPrev = beforeText.match(/([A-Za-zÀ-ÿ']+)[,\s]*$/)?.[1]?.toLowerCase() ?? "";
+  // Strip elided associative/conjunctive prefixes like "w'imyaka", "n'amatara", "n'ibinyamitende"
+  const stem = rawPrev.replace(/^[a-z]{1,2}'/, "");
+  if (CLASS9_NOUNS.has(stem)) return "class9";
+  if (CLASS4_NOUNS.has(stem)) return "class4";
+  if (CLASS6_NOUNS.has(stem)) return "class6";
+  if (CLASS8_NOUNS.has(stem)) return "class8";
+  return "cardinal";
 }
 
 /**
@@ -315,26 +451,34 @@ export function cleanForKinyarwandaSpeech(raw: string): string {
   s = s.replace(/\s+/g, " ");
 
   // Convert ALL remaining standalone integers to Kinyarwanda words so Pindo never
-  // stumbles on bare digits. 1-digit: class-9 agreement (metero imwe, toni imwe…).
-  // 2-3 digit: intUnder1000ToRw. 4-6 digit: largeIntToRw.
-  // Must run AFTER unit expansion so "metero 2" → "metero ebiri" (not "metero 2").
-  s = s.replace(/\b(\d+)\b/g, (_, digits) => {
+  // stumbles on bare digits. 1-digit: infer noun-class agreement from preceding noun
+  // (metero 2 → ebiri, amezi 2 → abiri, imyaka 7 → irindwi, 5% → gatanu ku ijana).
+  // 2-3 digit: intUnder1000ToRw (compound trailing digits always cardinal). 4-6 digit: largeIntToRw.
+  s = s.replace(/\b(\d+)\b/g, (_, digits, offset: number, fullStr: string) => {
     const n = parseInt(digits, 10);
     if (!Number.isFinite(n) || n < 0) return digits;
-    if (n < 10) return intUnder100ToRw(n, true);   // class-9: imwe, ebiri, eshatu…
-    if (n < 1000) return intUnder1000ToRw(n, false);
+    if (n < 10) {
+      const agree = inferPrecedingNounAgree(fullStr.slice(0, offset));
+      return intUnder100ToRw(n, agree);
+    }
+    if (n < 1000) return intUnder1000ToRw(n, "cardinal");
     return largeIntToRw(n);
   });
 
   // Remaining slashes between words -> "cyangwa"
   s = s.replace(/\s*\/\s*/g, " cyangwa ");
 
-  // Collapse extra commas, newlines & whitespace cleanly
+  // Collapse extra commas, newlines & whitespace cleanly.
+  // Remove prose commas so Pindo doesn't stall mid-sentence, while keeping brief
+  // separators after option-intro letters ("A, ", "Be, ", "Se, ", "De, ").
   s = s
     .replace(/\n+/g, ". ")
     .replace(/,\s*,+/g, ",")
     .replace(/,\s*\./g, ".")
     .replace(/\.\s*,/g, ".")
+    .replace(/(^|\s)(A|Be|Se|De),\s+/g, "$1$2\u0000 ")
+    .replace(/,\s*/g, " ")
+    .replace(/\u0000/g, ",")
     .replace(/\s+([.,?!;:])/g, "$1")
     .replace(/([.,?!;:])([^\s])/g, "$1 $2")
     .replace(/\s+/g, " ")
@@ -356,26 +500,29 @@ const RW_OPTION_LETTERS: Record<string, string> = {
   d: "De",
 };
 
-/** Split a long text block into <= maxLen chunks cleanly along sentence/clause boundaries. */
-export function splitLongChunk(text: string, maxLen = 200): string[] {
+/** Split a long text block into <= maxLen chunks cleanly without leaving tiny speaker-breaking tails. */
+export function splitLongChunk(text: string, maxLen = 340): string[] {
   if (text.length <= maxLen) return [text];
   const parts: string[] = [];
   let rest = text;
 
   while (rest.length > maxLen) {
-    const slice = rest.slice(0, maxLen);
+    // Target a balanced cut if remaining text fits in two chunks so we never create
+    // a tiny <75-char orphan tail where Pindo loses reference-speaker conditioning.
+    const targetEnd =
+      rest.length <= maxLen * 1.7 ? Math.ceil(rest.length * 0.55) : maxLen;
+    const slice = rest.slice(0, Math.min(maxLen, targetEnd + 40));
     let cut = Math.max(
       slice.lastIndexOf(". "),
       slice.lastIndexOf("? "),
       slice.lastIndexOf("! "),
       slice.lastIndexOf("; "),
-      slice.lastIndexOf(": "),
-      slice.lastIndexOf(", ")
+      slice.lastIndexOf(": ")
     );
-    if (cut < Math.floor(maxLen * 0.35)) {
+    if (cut < Math.floor(slice.length * 0.35)) {
       cut = slice.lastIndexOf(" ");
     }
-    if (cut < 20) cut = maxLen;
+    if (cut < 20) cut = Math.min(maxLen, slice.length);
     else cut += 1;
     const head = rest.slice(0, cut).trim();
     if (head) parts.push(head);
@@ -400,7 +547,7 @@ export function buildQuestionSpeechPlan(
   q: SpeechQuestion
 ): SpeechSegmentsResult {
   const cleanQ = cleanForKinyarwandaSpeech(q.text);
-  const qSegments = splitLongChunk(cleanQ, 200).filter(Boolean);
+  const qSegments = splitLongChunk(cleanQ, 340).filter(Boolean);
 
   // Build each option line as "Letter, text."
   const optLines = q.options.map((opt) => {
@@ -435,15 +582,15 @@ export function buildQuestionSpeechPlan(
 
   const cleanOptions = optionSegments.filter(Boolean);
 
-  // When the stem is too short (<45 chars), Pindo voice-conditioning ignores the reference
-  // audio clip — not enough phonetic content to anchor the voice (outputs F0 ~250 Hz instead
-  // of the target ~200 Hz). Fix: fuse the stem into the first options segment so the combined
-  // text is long enough to condition the voice properly. Affects all "Iki cyapa kivuga:" etc.
-  const SHORT_STEM_THRESHOLD = 45;
+  // When the stem is short (<65 chars), Pindo voice-conditioning can drift from the
+  // reference audio clip due to too little phonetic context. Fuse short stems into
+  // the first options segment whenever the combined text fits cleanly under MAX_CHARS.
+  const SHORT_STEM_THRESHOLD = 65;
   if (
     qSegments.length === 1 &&
     cleanQ.length < SHORT_STEM_THRESHOLD &&
-    cleanOptions.length > 0
+    cleanOptions.length > 0 &&
+    cleanQ.length + 1 + cleanOptions[0].length <= 420
   ) {
     const fusedStem = cleanQ.replace(/:$/, ".");
     cleanOptions[0] = `${fusedStem} ${cleanOptions[0]}`;
@@ -468,5 +615,5 @@ export function buildQuestionSpeechSegments(q: SpeechQuestion): string[] {
 export function buildExplanationSpeechSegments(text: string): string[] {
   const clean = cleanForKinyarwandaSpeech(text);
   if (!clean) return [];
-  return splitLongChunk(clean, 200).filter(Boolean);
+  return splitLongChunk(clean, 300).filter(Boolean);
 }
