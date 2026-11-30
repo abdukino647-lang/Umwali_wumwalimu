@@ -56,9 +56,13 @@ async function fetchPindoEndpoint(
       });
 
       if (!res.ok) {
-        // 401/402/403 on authenticated endpoint = expired/unfunded/invalid token.
-        // Stop retrying this endpoint immediately so caller can fall back to /public.
-        if (token && (res.status === 401 || res.status === 402 || res.status === 403)) {
+        // These codes on the authenticated endpoint all mean "token unusable":
+        //   401 = invalid/expired token
+        //   402 = payment required (free trial ended)
+        //   403 = forbidden / revoked
+        //   409 = Insufficient balance (Pindo-specific "out of credits")
+        // Stop immediately — fall back to /public which keeps the same voice for free.
+        if (token && (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 409)) {
           return { audioUrl: null, tokenRejected: true };
         }
 
