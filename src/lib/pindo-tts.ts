@@ -115,10 +115,11 @@ export async function generatePindoAudioUrl(
   const now = Date.now();
 
   if (token && now >= tokenCooldownUntil) {
-    // Keep auth retries bounded so token failures still leave headroom inside maxDuration=30s
-    // to fall back cleanly to /public (and HF if needed).
+    // Keep auth timeout/retries tight so token failures still fall back quickly
+    // to /public (and HF if needed) well inside maxDuration=30s.
     const authResult = await fetchPindoEndpoint(PINDO_AUTH_URL, token, {
       ...options,
+      timeoutMs: Math.min(options.timeoutMs ?? 12000, 8000),
       maxAttempts: 2,
     });
     if (authResult.audioUrl) return authResult.audioUrl;

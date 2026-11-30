@@ -105,15 +105,16 @@ export function useSpeaker() {
       true;
     audioRef.current = el;
 
-    if (localStorage.getItem(STORAGE_KEY) === "1") {
+    const savedEnabled = localStorage.getItem(STORAGE_KEY) === "1";
+    if (savedEnabled) {
       enabledRef.current = true;
       setEnabled(true);
+    } else {
+      // Only ping /api/tts/warmup when the reader is not already auto-starting
+      // on mount; when enabled, QuizEngine's immediate read() warms the path
+      // directly without competing for Pindo rate-limit slots.
+      void fetch("/api/tts/warmup").catch(() => {});
     }
-
-    // Pre-warm the Pindo TTS API as soon as the page loads so the FIRST
-    // question plays immediately instead of waiting 20-30 s for cold-start.
-    // Fire-and-forget: failure is silent, it's purely a speed optimisation.
-    void fetch("/api/tts/warmup").catch(() => {});
 
     return () => {
       sessionIdRef.current++;
@@ -457,6 +458,37 @@ export function useSpeaker() {
     [fetchSegmentUrl]
   );
 
+  /**
+   * Pre-fetch audio for the first N questions regardless of whether the speaker
+   * is enabled yet. Call this as early as possible (exam page mount) so that
+   * by the time the user enables the reader, Q1 and Q2 audio is fully cached
+   * and plays back instantly with ZERO perceived delay.
+   *
+   * - Works in parallel, staggered, never blocks the UI thread.
+   * - Silently ignores failures (Pindo 429 / network hiccup) — the reader will
+   *   simply retry on demand when the user actually enables speech.
+   * - Respects a 350ms stagger between segments so the network is not burst-flooded.
+   */
+  const prefetchFirst = useCallback(
+    (questions: SpeechQuestion[], count = 2) => {
+      if (!audioRef.current) return;
+      const toFetch = questions.slice(0, count);
+      let delay = 0;
+      for (const q of toFetch) {
+        const { segments } = buildQuestionSpeechPlan(q);
+        for (const seg of segments) {
+          const capturedDelay = delay;
+          const timer = setTimeout(() => {
+            void fetchSegmentUrl(seg).catch(() => {});
+          }, capturedDelay);
+          timersRef.current.push(timer);
+          delay += 450;
+        }
+      }
+    },
+    [fetchSegmentUrl]
+  );
+
   /** Reset audio element cleanly and start a fresh playback session. */
   const beginSession = useCallback(
     (id: string | null): number | null => {
@@ -542,6 +574,7 @@ export function useSpeaker() {
     read,
     readExplanation,
     warmup,
+    prefetchFirst,
     pause,
     resume,
     togglePause,

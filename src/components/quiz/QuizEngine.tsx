@@ -190,6 +190,22 @@ export default function QuizEngine({
     setRemaining(timeLimitSec ?? 0);
   }, [questions, timeLimitSec]);
 
+  // ── Eagerly pre-fetch Q1–Q2 audio while speaker is toggled off ──
+  // Runs after initial paint so Q1 is already in browser cache if the user
+  // clicks "Ijwi: Fungura". When already enabled, speaker.read() fetches Q1+Q2.
+  useEffect(() => {
+    if (activeQuestions.length === 0 || showResult || speaker.enabled) return;
+    const timer = setTimeout(() => {
+      const first2 = activeQuestions.slice(0, 2).map((q) => ({
+        text: q.text,
+        options: q.options,
+      }));
+      speaker.prefetchFirst(first2, 2);
+    }, 600);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeQuestions, speaker.enabled, showResult]);
+
   // Auto-read each question aloud when speaker is enabled and question changes,
   // and silently prefetch the upcoming question so advancing plays immediately.
   useEffect(() => {
@@ -312,11 +328,15 @@ export default function QuizEngine({
   };
 
   // Countdown timer (only when a time limit is set).
+  // Pause the tick briefly on Q1 while initial TTS audio is buffering so users
+  // never lose exam seconds waiting on TTS synthesis startup.
+  const waitingForInitialSpeech =
+    currentIdx === 0 && speaker.loading && Object.keys(answers).length === 0;
   useEffect(() => {
-    if (!timeLimitSec || showResult) return;
+    if (!timeLimitSec || showResult || waitingForInitialSpeech) return;
     const t = setInterval(() => setRemaining((r) => Math.max(0, r - 1)), 1000);
     return () => clearInterval(t);
-  }, [timeLimitSec, showResult]);
+  }, [timeLimitSec, showResult, waitingForInitialSpeech]);
 
   // Auto-submit when time runs out.
   useEffect(() => {
