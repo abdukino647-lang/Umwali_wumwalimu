@@ -11,6 +11,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { generatePindoAudioUrl } from "@/lib/pindo-tts";
 import { RW_REFERENCE_VOICE_WAV_B64 } from "@/lib/rw-reference-voice";
 
 export const maxDuration = 30;
@@ -25,36 +26,15 @@ export async function GET() {
   // Clients call /api/tts/warmup fire-and-forget on mount, so UI is never blocked.
   let warmed = false;
   try {
-    const token = process.env.PINDO_API_TOKEN;
-    const endpoint = token
-      ? "https://api.pindo.io/ai/tts/rw"
-      : "https://api.pindo.io/ai/tts/rw/public";
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    };
-
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        text: WARMUP_TEXT,
-        ...(token ? { lang: "rw" } : {}),
-        speech_rate: 0.9,
-        audio: RW_REFERENCE_VOICE_WAV_B64,
-      }),
-      signal: AbortSignal.timeout(22000),
+    const url = await generatePindoAudioUrl({
+      text: WARMUP_TEXT,
+      rate: 0.9,
+      referenceAudioB64: RW_REFERENCE_VOICE_WAV_B64,
+      timeoutMs: 18000,
+      maxAttempts: 2,
     });
-
-    if (res.ok) {
-      const json = (await res.json()) as {
-        data?: { generated_audio_url?: string };
-      };
-      const url = json?.data?.generated_audio_url;
-      if (url && url.startsWith("https://")) {
-        await fetch(url, { signal: AbortSignal.timeout(8000) });
-      }
+    if (url) {
+      await fetch(url, { signal: AbortSignal.timeout(8000) });
       warmed = true;
     }
   } catch {

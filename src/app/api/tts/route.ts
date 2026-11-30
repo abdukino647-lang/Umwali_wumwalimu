@@ -4,12 +4,12 @@
  * Kinyarwanda Text-to-Speech proxy.
  *
  * Voice strategy (priority order):
- *   1. Pindo VoiceAI (`/ai/tts/rw`) + reference audio — primary natural
- *      Kinyarwanda voice. Anchored to our calm ~200 Hz speaker clip. Retries
- *      transient 429/5xx responses with backoff so brief rate-limit bursts
- *      don't fall back to a different speaker.
- *   2. HuggingFace `facebook/mms-tts-kin` — fallback only when Pindo stays
- *      unavailable after retries. Requires HF_API_TOKEN env var.
+ *   1. Pindo VoiceAI (`/ai/tts/rw`) + reference audio when `PINDO_API_TOKEN` is set.
+ *   2. Pindo VoiceAI (`/ai/tts/rw/public`) + reference audio — automatic free
+ *      fallback when no token is configured OR if a token expires / runs out of
+ *      free credits (401/402/403) or exhausts retries, keeping the exact same voice.
+ *   3. HuggingFace `facebook/mms-tts-kin` — last-resort fallback if both Pindo
+ *      endpoints stay unavailable. Requires HF_API_TOKEN env var.
  *
  * Gentle server-side PCM RMS/peak normalization keeps loudness steady across
  * questions, options, and explanations without hardening the warm vocal tone.
@@ -20,6 +20,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { cleanForKinyarwandaSpeech } from "@/lib/kinyarwanda-tts-normalizer";
+import { generatePindoAudioUrl } from "@/lib/pindo-tts";
 import { RW_REFERENCE_VOICE_WAV_B64 } from "@/lib/rw-reference-voice";
 
 export const maxDuration = 30;
@@ -216,93 +217,35 @@ async function synthesizeWithHuggingFace(
 }
 
 /**
- * Synthesize strictly via Pindo VoiceAI using the SINGLE selected Kinyarwanda voice.
- *
- * The reference audio (`RW_REFERENCE_VOICE_WAV_B64`) is ALWAYS included in every
- * request — this is the ONLY mechanism that anchors the output to the chosen
- * ~200 Hz calm female speaker (from test_audio.wav). Dropping it even once lets
- * Pindo pick a random voice. We therefore:
- *   - Build the payload with `audio` unconditionally before the retry loop.
- *   - Never retry without the reference on HTTP 400 (treat 4xx as a text issue,
- *     return null so the caller can skip/handle, not fall back to a random voice).
- *   - Only retry once on transient 5xx server errors.
+ * Synthesize via Pindo VoiceAI using the SINGLE selected Kinyarwanda speaker clip.
+ * Automatically cascades from authenticated Pindo (`PINDO_API_TOKEN`) to the free
+ * `/public` endpoint if credits expire or the token fails, without dropping `audio`.
  */
 async function synthesizeWithPindo(
   text: string,
   rate: number
 ): Promise<Uint8Array | null> {
-  const token = process.env.PINDO_API_TOKEN;
-  const endpoint = token
-    ? "https://api.pindo.io/ai/tts/rw"
-    : "https://api.pindo.io/ai/tts/rw/public";
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-
-  // Reference audio ALWAYS included — the ONLY way to lock to the selected voice.
-  const payload = JSON.stringify({
+  const audioUrl = await generatePindoAudioUrl({
     text,
-    ...(token ? { lang: "rw" } : {}),
-    speech_rate: rate,
-    audio: RW_REFERENCE_VOICE_WAV_B64,
+    rate,
+    referenceAudioB64: RW_REFERENCE_VOICE_WAV_B64,
+    timeoutMs: 12000,
+    maxAttempts: 3,
   });
+  if (!audioUrl) return null;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: payload,
-        signal: AbortSignal.timeout(12000),
-      });
+  try {
+    const wavRes = await fetch(audioUrl, {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!wavRes.ok) return null;
 
-      if (!res.ok) {
-        // Retry 429 rate-limits and transient 5xx with backoff so we keep the
-        // exact same Pindo speaker instead of falling back to another voice.
-        // Never retry without the reference audio on 400 (prevents random voice).
-        const isRetryable =
-          res.status === 429 || (res.status >= 500 && res.status < 600);
-        if (isRetryable && attempt < 2) {
-          const retryAfterSec = Number(res.headers.get("retry-after") ?? "");
-          const backoffMs =
-            Number.isFinite(retryAfterSec) && retryAfterSec > 0
-              ? Math.min(2000, retryAfterSec * 1000)
-              : attempt === 0
-              ? 450
-              : 950;
-          await new Promise((r) => setTimeout(r, backoffMs));
-          continue;
-        }
-        return null;
-      }
-
-      const json = (await res.json()) as {
-        status?: string;
-        data?: { generated_audio_url?: string };
-      };
-      const audioUrl = json?.data?.generated_audio_url;
-      if (!audioUrl || !audioUrl.startsWith("https://")) return null;
-
-      const wavRes = await fetch(audioUrl, {
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!wavRes.ok) return null;
-
-      const bytes = new Uint8Array(await wavRes.arrayBuffer());
-      if (bytes.byteLength <= 44) return null;
-      return normalizeWavLoudness(bytes);
-    } catch {
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, attempt === 0 ? 450 : 950));
-        continue;
-      }
-      return null;
-    }
+    const bytes = new Uint8Array(await wavRes.arrayBuffer());
+    if (bytes.byteLength <= 44) return null;
+    return normalizeWavLoudness(bytes);
+  } catch {
+    return null;
   }
-
-  return null;
 }
 
 export async function GET(req: NextRequest) {
