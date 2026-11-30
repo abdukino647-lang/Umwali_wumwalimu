@@ -211,8 +211,8 @@ export function cleanForKinyarwandaSpeech(raw: string): string {
     .replace(/\(\s*tramway\s*\/\s*gari ya moshi\s*\)/gi, "")
     .replace(/\(\s*\/?\s*\)/g, "")
     .replace(FOREIGN_PAREN_GLOSSES, "")
-    // Keep pure Kinyarwanda parentheticals cleanly with natural breath commas
-    .replace(/\(([^)]+)\)/g, ", $1,")
+    // Keep pure Kinyarwanda parentheticals — fold inline with a space, no comma pause
+    .replace(/\(([^)]+)\)/g, " $1 ")
     // Harmonize foreign loanwords / acronyms into natural Rwandan phonetics
     .replace(/'BUS ONLY'|"BUS ONLY"|\bBUS ONLY\b/gi, "bisi gusa")
     .replace(/\bpolice\b/gi, "polisi")
@@ -257,8 +257,8 @@ export function cleanForKinyarwandaSpeech(raw: string): string {
     .replace(/\b(\d{2})\/(\d{2})\/(\d{4})\b/g, "$1 mu kwezi kwa $2 umwaka wa $3")
     .replace(/\b(\d+)\/(\d+)\b/g, "$1 kuri $2");
 
-  // Normalize dashes to breath commas
-  s = s.replace(/[–—]/g, ", ").replace(/\s+-\s+/g, ", ");
+  // Normalize dashes — use a space rather than a comma so Pindo doesn't pause long
+  s = s.replace(/[–—]/g, " ").replace(/\s+-\s+/g, " ");
 
   // Comparison symbols before numbers
   s = s

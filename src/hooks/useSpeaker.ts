@@ -41,7 +41,7 @@ const STORAGE_KEY = "exam_speaker";
 //   waveforms and distorts vowels (kurandaga amagambo). Never change this.
 const UPSTREAM_RATE = 0.90;        // Natural human pace — synthesised correctly by Pindo
 const CLIENT_PLAYBACK_RATE = 1.0;  // No stretching — audio plays exactly as generated
-const TTS_CACHE_VERSION = "9";     // bumped: Pindo primary + rate 0.85→0.90
+const TTS_CACHE_VERSION = "10";    // bumped: no-comma normalizer (smooth speech) + warmup
 const MAX_BLOB_CACHE = 140;
 
 const GAP_QUESTION_TO_OPTIONS_MS = 380;  // Brief breath before "Hitamo" — natural, not long
@@ -107,6 +107,11 @@ export function useSpeaker() {
       enabledRef.current = true;
       setEnabled(true);
     }
+
+    // Pre-warm the Pindo TTS API as soon as the page loads so the FIRST
+    // question plays immediately instead of waiting 20-30 s for cold-start.
+    // Fire-and-forget: failure is silent, it's purely a speed optimisation.
+    void fetch("/api/tts/warmup").catch(() => {});
 
     return () => {
       sessionIdRef.current++;
