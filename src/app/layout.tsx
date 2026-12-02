@@ -7,7 +7,7 @@ import { FloatingWhatsApp } from "@/components/layout/FloatingWhatsApp";
 const inter = Inter({ subsets: ["latin"] });
 
 export const viewport: Viewport = {
-  themeColor: "#0284C7",
+  themeColor: "#103B5E",
 };
 
 export const metadata: Metadata = {
